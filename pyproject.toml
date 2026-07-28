@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "junit-gen"
+version = "0.1.0"
+description = "Generates JUnit 5 tests and injects them into the correct Maven-convention test file, with AST-based cross-file dependency resolution."
+requires-python = ">=3.9"
+dependencies = [
+    "google-genai",
+    "python-dotenv",
+    "javalang"
+]
+
+[project.scripts]
+junit-gen = "junit_gen:main"
+
+[tool.setuptools]
+py-modules = ["junit_gen", "injector", "llm_client", "coverage_report", "dependency_resolver"]

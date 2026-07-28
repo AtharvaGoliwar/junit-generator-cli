@@ -1,3 +1,4 @@
 .env
 /__pycache__/
 *.pyc
+/junit_gen.egg-info

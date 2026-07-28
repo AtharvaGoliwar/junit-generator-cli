@@ -29,7 +29,7 @@ import difflib
 import sys
 from pathlib import Path
 
-import coverage
+import coverage_report
 import dependency_resolver
 import injector
 import llm_client
@@ -113,7 +113,7 @@ def main() -> int:
 
     coverage_hints = None
     if args.coverage_csv:
-        coverage_hints = coverage.summarize_gaps(args.coverage_csv, package, class_name)
+        coverage_hints = coverage_report.summarize_gaps(args.coverage_csv, package, class_name)
 
     collaborator_context = None
     if args.resolve_deps:
