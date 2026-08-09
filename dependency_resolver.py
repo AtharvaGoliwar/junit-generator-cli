@@ -16,6 +16,8 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional
 
+from test_runner import resolve_maven_executable
+
 # Full-source inclusion threshold. Collaborators smaller than this get their
 # entire file included; larger ones get a signature-only "stub" instead, to
 # keep the prompt bounded regardless of codebase size.
@@ -37,7 +39,7 @@ def resolve_maven_classpath(project_root: Path) -> Optional[str]:
     cp_file = project_root / ".dep-resolver-classpath.txt"
     try:
         subprocess.run(
-            ["mvn", "-q", "dependency:build-classpath",
+            [resolve_maven_executable(), "-q", "dependency:build-classpath",
              f"-Dmdep.outputFile={cp_file}"],
             cwd=project_root, check=True, capture_output=True, timeout=120,
         )

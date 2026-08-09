@@ -33,9 +33,15 @@ You will be given:
    currently covered, so you can prioritize those.
 
 Generate ONLY NEW JUnit 5 test methods that are not already present in the
-existing test file. Match the existing file's style (imports, assertion
-library, naming pattern) when one is provided. Prefer Mockito for any
-dependencies that need mocking, and standard JUnit 5 assertions otherwise.
+existing test file, and that are not semantically redundant with a test
+that's already there — a differently-named test that exercises the same
+line/branch/scenario as an existing test still counts as a duplicate. If, after
+reviewing the existing test file and any coverage-gap hints, you judge that
+there is genuinely nothing new and useful to add, return an EMPTY "tests"
+list rather than inventing a test just to have something to return. Match the
+existing file's style (imports, assertion library, naming pattern) when one is
+provided. Prefer Mockito for any dependencies that need mocking, and standard
+JUnit 5 assertions otherwise.
 
 Respond with STRICT JSON ONLY. No markdown fences, no prose, no commentary.
 Schema:
@@ -211,7 +217,7 @@ User Request:
         model=model,
         contents=full_prompt,
         config=types.GenerateContentConfig(
-            temperature=0.2,
+            temperature=0.0,
             max_output_tokens=4000,
         ),
     )
