@@ -23,19 +23,20 @@ end instead of a single un-measured pass.
 
 ## Files
 
-| File | Purpose |
-|---|---|
-| `junit_gen.py` | CLI entry point for both modes; also holds the shared `generate_for_class()` pipeline both modes call |
-| `llm_client.py` | Calls the Gemini API to generate test methods; also has `--mock` for offline testing |
-| `injector.py` | Maps source → test path, parses existing test files, injects new methods/imports (string/comment-aware, class-scoped) |
-| `coverage_report.py` | Parses a JaCoCo **CSV** report for single-class `--coverage-csv` targeting (class-level percentages only) |
-| `dependency_resolver.py` | Calls the `dep-resolver` Java helper to resolve a class's real project-local collaborators |
-| `project_analyzer.py` | Discovers Maven project layout (pom.xml, source roots, JaCoCo config) without needing `--source` |
-| `coverage_gap_analyzer.py` | Parses JaCoCo **XML** for line/branch-level gaps and builds the prioritized, project-wide queue |
-| `test_runner.py` | Runs `mvn test` + JaCoCo report generation, without ever writing to the project's `pom.xml`; resolves the real `mvn`/`mvn.cmd` executable cross-platform |
-| `coverage_orchestrator.py` | Drives the project-wide iterative coverage-improvement loop, including the apply-then-revert logic for suggestion-only sessions |
-| `dep-resolver/` | Standalone Java helper (JavaParser + Symbol Solver) used by `dependency_resolver.py` |
-| `sample-project/` | A tiny Maven-style project to try the tool against |
+| File                       | Purpose                                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `junit_gen.py`             | CLI entry point for both modes; also holds the shared `generate_for_class()` pipeline both modes call                                                                                                                                            |
+| `llm_client.py`            | Calls the Gemini API to generate test methods; loads `.env` automatically; also has `--mock` for offline testing                                                                                                                                 |
+| `injector.py`              | Maps source → test path, parses existing test files, injects new methods/imports (string/comment-aware, class-scoped)                                                                                                                            |
+| `coverage_report.py`       | Parses a JaCoCo **CSV** report for single-class `--coverage-csv` targeting (class-level percentages only)                                                                                                                                        |
+| `dependency_resolver.py`   | Calls the `dep-resolver` Java helper to resolve a class's real project-local collaborators                                                                                                                                                       |
+| `project_analyzer.py`      | Discovers Maven project layout (pom.xml, source roots, JaCoCo config) without needing `--source`                                                                                                                                                 |
+| `coverage_gap_analyzer.py` | Parses JaCoCo **XML** for line/branch-level gaps and builds the prioritized, project-wide queue                                                                                                                                                  |
+| `test_runner.py`           | Runs `mvn test` + JaCoCo report generation, without ever writing to the project's `pom.xml`; resolves the real `mvn`/`mvn.cmd` executable cross-platform                                                                                         |
+| `coverage_orchestrator.py` | Drives the project-wide iterative coverage-improvement loop, including the apply-then-revert logic for suggestion-only sessions                                                                                                                  |
+| `coverage_state.py`        | Persists a per-class "how many times has the bot tried this" ledger across separate CLI invocations, so live (non-deterministic) generation can't pile up unbounded near-duplicate tests on a class that isn't actually closing its coverage gap |
+| `dep-resolver/`            | Standalone Java helper (JavaParser + Symbol Solver) used by `dependency_resolver.py`                                                                                                                                                             |
+| `sample-project/`          | A tiny Maven-style project to try the tool against                                                                                                                                                                                               |
 
 `sample-project` layout:
 
@@ -53,13 +54,55 @@ sample-project/
 
 ```bash
 pip install -r requirements.txt        # only needed for live generation, not --mock
-export GEMINI_API_KEY=your-key-here
 ```
+
+Then set your API key via a `.env` file (loaded automatically at startup —
+no need to `export` it yourself):
+
+```bash
+cp .env.example .env
+# then edit .env and set:
+# GEMINI_API_KEY=your-actual-key-here
+```
+
+`.env` is already in `.gitignore`, so it won't get committed by accident.
+(`--api-key` on the command line still works too, and overrides `.env`.)
 
 Project-wide `--coverage` mode also needs `mvn` and a JDK on your `PATH`.
 On Windows, `mvn` is really `mvn.cmd` — `test_runner.py` resolves this for
 you via `shutil.which`, so no extra setup is needed beyond `mvn -v` working
 in the terminal you're launching the tool from.
+
+## Optional: install it as a real CLI command
+
+By default you run the tool as `python3 junit_gen.py ...` from inside the
+repo. If you'd rather run it as a plain `junit-gen` command from anywhere
+(no `python3`, no relative paths), a `pyproject.toml` is already set up for
+this:
+
+```bash
+pip install -e .
+```
+
+That installs a `junit-gen` console script backed by this same codebase —
+editable, so any changes you make to the `.py` files take effect immediately
+without reinstalling. Verify it:
+
+```bash
+junit-gen --project-root /path/to/your/java/project --coverage --mock
+```
+
+Both modes work identically under the new name — `junit-gen --source ...`
+for a single class, `junit-gen --project-root ... --coverage` for the
+project-wide bot. There's deliberately only one command name (`junit-gen`)
+rather than a separate `junit-bot` for coverage mode: it's the same tool,
+the same shared generation pipeline, and the same `--project-root` you'd
+already be passing either way — one binary with a mode flag is simpler to
+remember and script around than two.
+
+If you'd rather not install it at all, everything above works exactly the
+same with `python3 junit_gen.py` in place of `junit-gen` — the console
+script is a convenience, not a requirement.
 
 ## Try it immediately, offline (no API key needed)
 
@@ -113,7 +156,9 @@ second run won't be caught as a duplicate. The prompt explicitly tells the
 model to return no tests if it judges the existing test file already covers
 the class adequately, which helps, but isn't a hard guarantee — `--mock`
 mode, by contrast, is fully deterministic and idempotent since it always
-returns the same test name for the same class.
+returns the same test name for the same class. `--coverage` mode has an
+additional, sturdier safeguard for this — see the attempt-ledger section
+below.
 
 ## Project-wide coverage mode (`--coverage`)
 
@@ -152,17 +197,35 @@ getting genuine, coverage-verified results instead of a single guess. Your
 repo is byte-identical to before the run either way when `--apply` is
 omitted; verify with `git status` / `git diff` after a run.
 
+### Persisted attempt ledger (`--max-attempts-per-class`)
+
+Because live generation isn't deterministic, a class whose generated tests
+don't actually close its coverage gap (a shallow assertion, a test that
+gets reverted for failing, etc.) would otherwise keep coming back to the top
+of the priority queue on every future invocation and accumulating more
+differently-named tests forever. `coverage_state.py` tracks, per class,
+how many times the bot has already tried it — stored in
+`.junit-coverage-bot-state.json` in your project root — and once a class
+hits `--max-attempts-per-class` (default `3`) attempts without reaching the
+coverage target, it's excluded from future queues and reported as such
+instead of silently piling on more tests. A class's counter resets if its
+coverage measurably improves. Delete the state file (or pass
+`--reset-coverage-state`) any time to give every class a fresh budget — it
+only affects prioritization, never your source or test files.
+
 ### Coverage-mode flags
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--coverage` | off | Enables project-wide mode. `--source` is not required with this. |
-| `--coverage-target` | `90` | Stop once project-wide line **and** branch coverage both reach this %. |
-| `--max-iterations` | `5` | Hard cap on generate → test → measure cycles. |
-| `--batch-size` | `8` | How many classes to target per iteration. |
-| `--min-coverage-gain` | `0.5` | Minimum combined line+branch percentage-point gain an iteration must produce, or the bot stops. |
-| `--jacoco-version` | `0.8.11` | Version used when invoking JaCoCo ad-hoc (only matters if the project doesn't already configure JaCoCo). |
-| `--max-tests-per-class` | none | Optional cap on new test methods accepted per class per iteration. |
+| Flag                       | Default  | Meaning                                                                                                                    |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `--coverage`               | off      | Enables project-wide mode. `--source` is not required with this.                                                           |
+| `--coverage-target`        | `90`     | Stop once project-wide line **and** branch coverage both reach this %.                                                     |
+| `--max-iterations`         | `5`      | Hard cap on generate → test → measure cycles.                                                                              |
+| `--batch-size`             | `8`      | How many classes to target per iteration.                                                                                  |
+| `--min-coverage-gain`      | `0.5`    | Minimum combined line+branch percentage-point gain an iteration must produce, or the bot stops.                            |
+| `--jacoco-version`         | `0.8.11` | Version used when invoking JaCoCo ad-hoc (only matters if the project doesn't already configure JaCoCo).                   |
+| `--max-tests-per-class`    | none     | Optional cap on new test methods accepted per class per iteration.                                                         |
+| `--max-attempts-per-class` | `3`      | Stop targeting a class after this many attempts across separate runs without reaching the target. `0` disables the ledger. |
+| `--reset-coverage-state`   | off      | Delete the persisted attempt ledger before running.                                                                        |
 
 All the direct-mode flags (`--apply`, `--mock`, `--resolve-deps`,
 `--auto-classpath`, `--model`, `--api-key`, `--instructions`) work the same
@@ -209,6 +272,8 @@ instruction to target those lines/branches specifically — not a generic
   also fails the bot reverts and stops rather than generating more tests on
   top of a known-broken state — this revert happens regardless of whether
   `--apply` was passed.
+- The persisted attempt ledger (above) prevents unbounded near-duplicate
+  test accumulation across repeated invocations of live generation.
 
 ### Large-project considerations
 
@@ -291,7 +356,7 @@ python3 junit_gen.py --project-root sample-project --coverage --resolve-deps --a
 
 Add `--auto-classpath` if you also want library types (not just project-local
 ones) resolved correctly — it shells out to `mvn dependency:build-classpath`
-first. This matters if a project class extends/implements a *library*
+first. This matters if a project class extends/implements a _library_
 class/interface and you need its inherited members resolved; it's not
 required for the common case of one project class depending on another.
 
@@ -308,7 +373,7 @@ to the original single-file prompt rather than crashing the run.
   immediate collaborators get real signatures — anything further out is
   invisible to the model unless it's also reachable as a one-hop dependency
   of one of those collaborators in a later run.
-- It doesn't resolve callers of the class-under-test (who *uses* this class),
+- It doesn't resolve callers of the class-under-test (who _uses_ this class),
   only its own dependencies — that direction matters more for integration
   tests than unit tests.
 - It re-runs full resolution on every invocation rather than caching a
@@ -334,7 +399,7 @@ to the original single-file prompt rather than crashing the run.
   JaCoCo's XML report for the actual uncovered line numbers and branches and
   puts them in the prompt, so the model is told exactly what to exercise.
 - **Class-scoped, string/comment-aware injection.** New test methods are
-  inserted before the *target class's own* closing brace, found via a
+  inserted before the _target class's own_ closing brace, found via a
   brace-depth scan that correctly skips braces inside string/char literals
   and comments — not "the last `}` in the file."
 - **No behavior change to source.** The tool only ever writes to the test
@@ -342,6 +407,10 @@ to the original single-file prompt rather than crashing the run.
 - **Project-wide mode never asks you to pick a class.** It discovers,
   prioritizes, and iterates automatically — designed for projects with
   hundreds or thousands of classes, where manual selection doesn't scale.
+- **Bounded, persisted attempt budget per class.** `coverage_state.py`
+  guards against a non-deterministic live model quietly accumulating more
+  and more tests on a class it can't actually get past, across separate
+  invocations of the bot.
 
 ## What's stubbed vs. what you'd add for production use
 
@@ -355,14 +424,16 @@ to the original single-file prompt rather than crashing the run.
   isn't installed or can't parse a file. Injection point-finding uses a
   dependency-free brace-depth scanner. Neither needs a JVM.
 - **Duplicate detection is name-based**, not semantic — see the
-  "Note on live-generation determinism" callout above. A more robust version
-  would compare method *bodies* or the specific line/branch each test
-  actually exercises (from a fresh JaCoCo run) rather than just names.
+  "Note on live-generation determinism" callout above. The persisted attempt
+  ledger bounds the damage in `--coverage` mode; direct mode has no
+  equivalent yet. A more robust version would compare method _bodies_ or the
+  specific line/branch each test actually exercises, rather than just names.
 - **Model name**: defaults to whatever `llm_client.DEFAULT_MODEL` is set to;
   pass `--model` to override. Note the live generation path currently calls
-  the **Gemini** API (`google-genai`, reading `GEMINI_API_KEY`), not
-  Anthropic, despite some naming/docs elsewhere referring to Claude/Anthropic
-  — check `llm_client.py` if you're wiring in a different provider.
+  the **Gemini** API (`google-genai`, reading `GEMINI_API_KEY` from `.env` or
+  the environment), not Anthropic, despite some naming/docs elsewhere
+  referring to Claude/Anthropic — check `llm_client.py` if you're wiring in a
+  different provider.
 - **No retry on transient API errors** (e.g. Gemini `503 UNAVAILABLE` under
   load). A single failed generation call currently drops that class for the
   iteration rather than retrying with backoff — worth adding for long,
